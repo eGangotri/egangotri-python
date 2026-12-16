@@ -3,8 +3,36 @@ import pikepdf
 import re
 import os
 import sys
+import shutil
+import threading
 from datetime import datetime
 from typing import Dict, Optional
+
+# Process-wide counters of processed/errored files across all concurrent jobs
+_processed_count = 0
+_error_count = 0
+_processed_lock = threading.Lock()
+
+def _increment_processed_count() -> int:
+    global _processed_count
+    with _processed_lock:
+        _processed_count += 1
+        return _processed_count
+
+def _increment_error_count() -> int:
+    global _error_count
+    with _processed_lock:
+        _error_count += 1
+        return _error_count
+
+def reset_processing_counters() -> Dict[str, int]:
+    """Reset the process-wide processed/error counters. Returns the reset values."""
+    global _processed_count, _error_count
+    with _processed_lock:
+        _processed_count = 0
+        _error_count = 0
+    print("🔄 Header/footer processing counters reset")
+    return {"processed": _processed_count, "errors": _error_count}
 
 def remove_acrobat_headers_footers(input_pdf, output_pdf=None):
     """
@@ -24,8 +52,8 @@ def remove_acrobat_headers_footers(input_pdf, output_pdf=None):
         # --- Step 1: Structural Cleaning with pikepdf ---
         # This removes the metadata that makes Acrobat "see" these as headers/footers.
         print(f"Opening {input_pdf} for structural cleaning...")
+        found_piece_info = False
         with pikepdf.open(input_pdf) as pdf:
-            found_piece_info = False
             for page in pdf.pages:
                 # Remove PieceInfo which stores Adobe's Header/Footer settings
                 if "/PieceInfo" in page:
@@ -34,13 +62,18 @@ def remove_acrobat_headers_footers(input_pdf, output_pdf=None):
             
             if not found_piece_info:
                 print("Note: No Adobe PieceInfo metadata found. The file might not have Acrobat-managed headers/footers.")
-                
-            pdf.save(temp_structural)
+            else:
+                # Only write the temp file when we actually removed something
+                pdf.save(temp_structural)
 
         # --- Step 2: Content Stream Cleaning with PyMuPDF (fitz) ---
         # This removes the actual drawing instructions from the content stream.
         print(f"Cleaning content streams...")
-        with fitz.open(temp_structural) as doc:
+        # If PieceInfo was removed, clean the temp file; otherwise work on the original directly
+        fitz_source = temp_structural if found_piece_info else input_pdf
+        cleaned_count = 0
+        nothing_to_clean = False
+        with fitz.open(fitz_source) as doc:
             # Regex to match Acrobat's Header/Footer Artifact blocks.
             # Acrobat uses /Artifact << /Type /Pagination /Subtype /Header ... >> BDC ... EMC
             artifact_pattern = re.compile(
@@ -48,12 +81,15 @@ def remove_acrobat_headers_footers(input_pdf, output_pdf=None):
                 re.DOTALL
             )
 
-            cleaned_count = 0
             for page in doc:
                 # Get all content streams for the page
                 contents = page.get_contents()
                 for xref in contents:
                     stream_data = doc.xref_stream(xref)
+                    
+                    # Fast pre-filter: skip regex entirely on streams without artifacts
+                    if b'/Artifact' not in stream_data:
+                        continue
                     
                     # Remove the matching Artifact blocks
                     new_data = artifact_pattern.sub(b'', stream_data)
@@ -61,9 +97,17 @@ def remove_acrobat_headers_footers(input_pdf, output_pdf=None):
                     if new_data != stream_data:
                         doc.update_stream(xref, new_data)
                         cleaned_count += 1
-                        
-            # Step 3: Finalize and Save
-            doc.save(output_pdf, garbage=4, deflate=True, clean=True)
+            
+            if cleaned_count == 0 and not found_piece_info:
+                # Nothing was modified - avoid expensive re-save, copy original instead
+                nothing_to_clean = True
+            else:
+                # Step 3: Finalize and Save (garbage=3 is much faster than 4; clean=True dropped)
+                doc.save(output_pdf, garbage=3, deflate=True)
+        
+        if nothing_to_clean:
+            shutil.copyfile(input_pdf, output_pdf)
+            print(f"No Acrobat headers/footers found; copied {input_pdf} -> {output_pdf}")
         
         print(f"Successfully processed {input_pdf}")
         if cleaned_count > 0:
@@ -150,13 +194,15 @@ def process_folder_remove_headers_footers(input_folder: str, output_folder: Opti
             
             success_msg = f"✅ Successfully processed {file}"
             stats["log_messages"].append(success_msg)
-            print(f"Heaer/Footer Removal processed file # {stats['processedFiles']}")
+            global_count = _increment_processed_count()
+            print(f"✅ Processed item #{global_count}: {file}")
             stats["processing_details"].append({
                 "file": file,
                 "status": "success"
             })
         except Exception as e:
-            error_msg = f"❌ Error processing {file}: {str(e)}"
+            error_count = _increment_error_count()
+            error_msg = f"❌ Error #{error_count} processing {file}: {str(e)}"
             print(error_msg)
             stats["log_messages"].append(error_msg)
             stats["errors"] += 1

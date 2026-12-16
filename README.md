@@ -11,21 +11,24 @@ MONGO_SERVICE_PORT=8000
 # First Time after Git clone
 python -m venv venv
 source venv/Scripts/activate
+OR 
+.\venv\Scripts\activate
+
 pip install -r requirements.txt
 pip install uvicorn
 # after every new library imported
 pip freeze > requirements.txt
 # to run
 # without reload
-python -m uvicorn src.main:app --host 0.0.0.0 --port 7000 --timeout-keep-alive 18000
+python -m uvicorn src.main:app --host 0.0.0.0 --port 7000 --timeout-keep-alive 432000
 
-python -m uvicorn src.main:app --host 0.0.0.0 --port 7000 --reload --timeout-keep-alive 18000
+python -m uvicorn src.main:app --host 0.0.0.0 --port 7000 --reload --timeout-keep-alive 432000
 
-### for 60 min. timeout
+### for 24 Hours timeout
 
-uvicorn src.main:app --host 0.0.0.0 --port 7000 --timeout-keep-alive 36000
+uvicorn src.main:app --host 0.0.0.0 --port 7000 --timeout-keep-alive 864000
 OR 
-python -m uvicorn src.main:app --host 0.0.0.0 --port 7000 --timeout-keep-alive 36000
+python -m uvicorn src.main:app --host 0.0.0.0 --port 7000 --timeout-keep-alive 864000
 
 ### For debug
 python -m uvicorn src.main:app --reload --log-level debug

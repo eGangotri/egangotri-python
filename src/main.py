@@ -7,7 +7,7 @@ from typing import Optional, List, Dict
 from src.cr2ToPdf.cr2Img2Jpg import convert_cr2_folder_to_jpg
 from src.utils.print_logger import PrintLogger
 from src.routes.img_to_pdf import img_folder_router, verify_router, pdf_merge_router
-from src.extractPdf.remove_acrobat_header_footer import remove_acrobat_headers_footers, process_folder_remove_headers_footers
+from src.extractPdf.remove_acrobat_header_footer import remove_acrobat_headers_footers, process_folder_remove_headers_footers, reset_processing_counters
 import os
 
 # Initialize print logging
@@ -197,3 +197,16 @@ def bulk_remove_acrobat_header_footer_endpoint(request: BulkRemoveAcrobatHeaderF
         return ExtractFromPdfResponse(**result)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/resetHeaderFooterCounters")
+def reset_header_footer_counters():
+    """
+    Resets the process-wide processed/error counters used in bulk header/footer removal logs.
+    Call this before dispatching a new batch of folder jobs.
+    """
+    counters = reset_processing_counters()
+    return {
+        "status": "success",
+        "message": "Header/footer processing counters reset",
+        "counters": counters
+    }
