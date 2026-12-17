@@ -92,6 +92,8 @@ class RemoveAcrobatHeaderFooterRequest(BaseModel):
 class BulkRemoveAcrobatHeaderFooterRequest(BaseModel):
     input_folder: str = Field(..., description="Path to the input folder containing PDFs")
     output_folder: Optional[str] = Field(default=None, description="Path to the output folder (optional)")
+    commonRunId: Optional[str] = Field(default=None, description="Common run ID shared across a batch of folder jobs (used for per-job counters)")
+    runId: Optional[str] = Field(default=None, description="Run ID for tracking")
 
     @model_validator(mode='after')
     def validate_input_folder(self) -> 'BulkRemoveAcrobatHeaderFooterRequest':
@@ -193,7 +195,8 @@ def bulk_remove_acrobat_header_footer_endpoint(request: BulkRemoveAcrobatHeaderF
     Maintains original folder structure.
     """
     try:
-        result = process_folder_remove_headers_footers(request.input_folder, request.output_folder)
+        job_id = request.commonRunId or request.runId
+        result = process_folder_remove_headers_footers(request.input_folder, request.output_folder, job_id=job_id)
         return ExtractFromPdfResponse(**result)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

@@ -8,31 +8,50 @@ import threading
 from datetime import datetime
 from typing import Dict, Optional
 
-# Process-wide counters of processed/errored files across all concurrent jobs
-_processed_count = 0
-_error_count = 0
-_processed_lock = threading.Lock()
+# Per-job counters of processed/errored files across all concurrent jobs.
+# Keyed by job id (e.g. commonRunId); each new job id starts at 0 automatically.
+_counters: Dict[str, Dict[str, int]] = {}
+_counters_lock = threading.Lock()
 
-def _increment_processed_count() -> int:
-    global _processed_count
-    with _processed_lock:
-        _processed_count += 1
-        return _processed_count
+def _get_job_counters(job_id: Optional[str]) -> Dict[str, int]:
+    key = job_id or "_default"
+    with _counters_lock:
+        if key not in _counters:
+            _counters[key] = {"processed": 0, "errors": 0, "start_time": datetime.now()}
+        # Prevent unbounded growth on long-running servers
+        if len(_counters) > 1000:
+            for old_key in list(_counters.keys())[:500]:
+                del _counters[old_key]
+        return _counters[key]
 
-def _increment_error_count() -> int:
-    global _error_count
-    with _processed_lock:
-        _error_count += 1
-        return _error_count
+def _increment_processed_count(job_id: Optional[str] = None) -> int:
+    counters = _get_job_counters(job_id)
+    with _counters_lock:
+        counters["processed"] += 1
+        return counters["processed"]
+
+def _increment_error_count(job_id: Optional[str] = None) -> int:
+    counters = _get_job_counters(job_id)
+    with _counters_lock:
+        counters["errors"] += 1
+        return counters["errors"]
+
+def _format_duration(seconds: float) -> str:
+    """Format seconds as '3.2s', '24m 10s', or '1h 5m'."""
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    total = int(seconds)
+    if total < 3600:
+        return f"{total // 60}m {total % 60}s"
+    return f"{total // 3600}h {(total % 3600) // 60}m"
 
 def reset_processing_counters() -> Dict[str, int]:
-    """Reset the process-wide processed/error counters. Returns the reset values."""
-    global _processed_count, _error_count
-    with _processed_lock:
-        _processed_count = 0
-        _error_count = 0
+    """Reset all per-job processed/error counters. Returns the number of jobs cleared."""
+    with _counters_lock:
+        cleared = len(_counters)
+        _counters.clear()
     print("🔄 Header/footer processing counters reset")
-    return {"processed": _processed_count, "errors": _error_count}
+    return {"jobs_cleared": cleared}
 
 def remove_acrobat_headers_footers(input_pdf, output_pdf=None):
     """
@@ -124,12 +143,15 @@ def remove_acrobat_headers_footers(input_pdf, output_pdf=None):
             except Exception as cleanup_error:
                 print(f"Note: Could not delete temporary file {temp_structural}: {cleanup_error}")
 
-def process_folder_remove_headers_footers(input_folder: str, output_folder: Optional[str] = None) -> Dict:
+def process_folder_remove_headers_footers(input_folder: str, output_folder: Optional[str] = None, job_id: Optional[str] = None) -> Dict:
     """
     Recursively processes all PDF files in input_folder to remove Acrobat headers/footers.
     Maintains folder hierarchy in output_folder.
     """
     start_time = datetime.now()
+    # Register job start on first folder call for this job_id; later calls reuse it
+    job_counters = _get_job_counters(job_id)
+    job_tag = (job_id or "default")[:8]
     
     if not os.path.exists(input_folder):
         raise ValueError(f"Input path '{input_folder}' does not exist")
@@ -182,27 +204,32 @@ def process_folder_remove_headers_footers(input_folder: str, output_folder: Opti
         else:
             output_pdf = None 
 
-        msg = f"⏳ [{idx}/{len(pdf_files)}] Processing: {file}"
+        msg = f"⏳ [{job_tag}] [{idx}/{len(pdf_files)}] Processing: {file}"
         print(msg)
         stats["log_messages"].append(msg)
         
+        file_start = datetime.now()
         try:
             # We could get page count here if we wanted to be perfectly matches
             # but for now let's focus on successful removal
             remove_acrobat_headers_footers(input_pdf, output_pdf)
+            file_duration = (datetime.now() - file_start).total_seconds()
             stats["processedFiles"] += 1
             
             success_msg = f"✅ Successfully processed {file}"
             stats["log_messages"].append(success_msg)
-            global_count = _increment_processed_count()
-            print(f"✅ Processed item #{global_count}: {file}")
+            global_count = _increment_processed_count(job_id)
+            job_elapsed = (datetime.now() - job_counters["start_time"]).total_seconds()
+            print(f"✅ Processed item #{global_count} [{job_tag}] {_format_duration(file_duration)} | job elapsed {_format_duration(job_elapsed)}: {file}")
             stats["processing_details"].append({
                 "file": file,
                 "status": "success"
             })
         except Exception as e:
-            error_count = _increment_error_count()
-            error_msg = f"❌ Error #{error_count} processing {file}: {str(e)}"
+            file_duration = (datetime.now() - file_start).total_seconds()
+            job_elapsed = (datetime.now() - job_counters["start_time"]).total_seconds()
+            error_count = _increment_error_count(job_id)
+            error_msg = f"❌ Error #{error_count} [{job_tag}] {_format_duration(file_duration)} | job elapsed {_format_duration(job_elapsed)} processing {file}: {str(e)}"
             print(error_msg)
             stats["log_messages"].append(error_msg)
             stats["errors"] += 1

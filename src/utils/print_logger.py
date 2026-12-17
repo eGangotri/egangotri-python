@@ -55,7 +55,6 @@ class PrintLogger:
                         # If still getting encode errors, force encode to ASCII
                         self.logger.info(text.encode('ascii', 'replace').decode())
                 self.original_stdout.write(text)
-                self.original_stdout.flush()
             
             def flush(self):
                 self.original_stdout.flush()
